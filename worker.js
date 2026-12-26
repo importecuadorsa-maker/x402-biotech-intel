@@ -19,7 +19,7 @@ export const PAY_TO = "0x2433dAA9832b62AA506C3691EE40141b549a2f96";
 export const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 export const BASE_NETWORK = "eip155:8453";
 export const DEFAULT_FACILITATOR = "https://facilitator.payai.network";
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 const SERVER_DESCRIPTION = "Public ClinicalTrials.gov, OpenFDA & PubMed biotech catalyst intelligence (Remote MCP + x402).";
 
 const FETCH_TIMEOUT_MS = 8_000;
@@ -308,7 +308,7 @@ export function summarizeOpenFdaData({ drug, labelJson, recallJson, eventJson, l
 
   const flags = [];
   if (boxedExcerpt) flags.push("HAS_FDA_BOXED_WARNING");
-  if (recalls.some((r) => String(r.classification || "").includes("Class I"))) flags.push("CLASS_I_RECALL_HISTORY");
+  if (recalls.some((r) => /\bclass\s+i\b/i.test(String(r.classification || "")))) flags.push("CLASS_I_RECALL_HISTORY");
   else if (recalls.length > 0) flags.push("FDA_RECALL_HISTORY");
 
   return {
