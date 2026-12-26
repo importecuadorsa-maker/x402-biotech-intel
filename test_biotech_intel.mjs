@@ -227,7 +227,16 @@ async function runTests() {
   });
   assert.ok(fdaRecallFlag.safety_flags.includes("CLASS_I_RECALL_HISTORY"));
 
-  console.log("ALL 7 x402-biotech-intel TESTS PASSED");
+  const fdaClassII = summarizeOpenFdaData({
+    drug: "test2",
+    labelJson: null,
+    recallJson: { results: [{ classification: "Class II", recall_number: "D-002" }] },
+    eventJson: null,
+  });
+  assert.equal(fdaClassII.safety_flags.includes("CLASS_I_RECALL_HISTORY"), false);
+  assert.ok(fdaClassII.safety_flags.includes("FDA_RECALL_HISTORY"));
+
+  console.log("ALL 8 x402-biotech-intel TESTS PASSED");
 }
 
 runTests().catch((err) => {
