@@ -20,7 +20,7 @@ export const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 export const BASE_NETWORK = "eip155:8453";
 export const DEFAULT_FACILITATOR = "https://facilitator.payai.network";
 export const FALLBACK_FACILITATOR = "https://facilitator.ultravioletadao.xyz";
-export const VERSION = "0.1.2";
+export const VERSION = "0.1.3";
 const SERVER_DESCRIPTION = "Public ClinicalTrials.gov, OpenFDA & PubMed biotech catalyst intelligence (Remote MCP + x402).";
 
 const FETCH_TIMEOUT_MS = 8_000;
@@ -335,20 +335,42 @@ async function runPubmedSearch(rawQuery, rawLimit, fetchFn) {
   const lc = validateIntegerLimit(rawLimit, 5, 1, 10, "limit");
   if (!lc.ok) throw new Error(`INVALID_ARG:${lc.reason}`);
 
-  const url =
+  const ncbiUrl =
     `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&sort=pub+date` +
     `&retmax=${lc.value}&term=${encodeURIComponent(qc.term)}`;
-  const res = await fetchJsonSafe(url, fetchFn);
-  if (!res.ok || !res.json?.esearchresult) {
-    throw new Error(res.error || "UPSTREAM_PUBMED_ERROR");
+  const res = await fetchJsonSafe(ncbiUrl, fetchFn);
+  if (res.ok && res.json?.esearchresult) {
+    const esr = res.json.esearchresult;
+    const pmids = Array.isArray(esr.idlist) ? esr.idlist : [];
+    return {
+      query: qc.term,
+      source: "ncbi_pubmed",
+      total_count: Number.parseInt(String(esr.count || "0"), 10) || 0,
+      returned_pmids: pmids,
+      pubmed_urls: pmids.map((id) => `https://pubmed.ncbi.nlm.nih.gov/${id}/`),
+      timestamp_utc: new Date().toISOString(),
+      disclaimer: DISCLAIMER,
+    };
   }
-  const esr = res.json.esearchresult;
-  const pmids = Array.isArray(esr.idlist) ? esr.idlist : [];
+
+  // Automatic fallback to keyless EMBL-EBI Europe PMC REST API when shared Workers IP hits NCBI 429
+  const epmcUrl =
+    `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(qc.term)}` +
+    `&format=json&resultType=lite&pageSize=${lc.value}`;
+  const epmcRes = await fetchJsonSafe(epmcUrl, fetchFn);
+  if (!epmcRes.ok || !epmcRes.json) {
+    throw new Error(res.error || epmcRes.error || "UPSTREAM_PUBMED_ERROR");
+  }
+  const rows = Array.isArray(epmcRes.json?.resultList?.result) ? epmcRes.json.resultList.result : [];
+  const pmids = rows.map((r) => String(r?.pmid || r?.id || "")).filter(Boolean).slice(0, lc.value);
   return {
     query: qc.term,
-    total_count: Number.parseInt(String(esr.count || "0"), 10) || 0,
+    source: "europe_pmc_fallback",
+    total_count: Number.parseInt(String(epmcRes.json?.hitCount || pmids.length), 10) || 0,
     returned_pmids: pmids,
-    pubmed_urls: pmids.map((id) => `https://pubmed.ncbi.nlm.nih.gov/${id}/`),
+    pubmed_urls: pmids.map((id) =>
+      /^\d+$/.test(id) ? `https://pubmed.ncbi.nlm.nih.gov/${id}/` : `https://europepmc.org/search?query=${encodeURIComponent(id)}`
+    ),
     timestamp_utc: new Date().toISOString(),
     disclaimer: DISCLAIMER,
   };
