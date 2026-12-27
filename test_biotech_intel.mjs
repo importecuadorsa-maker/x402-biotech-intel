@@ -236,7 +236,32 @@ async function runTests() {
   assert.equal(fdaClassII.safety_flags.includes("CLASS_I_RECALL_HISTORY"), false);
   assert.ok(fdaClassII.safety_flags.includes("FDA_RECALL_HISTORY"));
 
-  console.log("ALL 8 x402-biotech-intel TESTS PASSED");
+  // 8. Automatic Europe PMC fallback when NCBI PubMed returns HTTP 429
+  const rFallback = await handleRequest(
+    new Request("https://bio.example/v1/biotech/pubmed-search?query=semaglutide&limit=2"),
+    {},
+    async (url) => {
+      const u = String(url);
+      if (u.startsWith("https://eutils.ncbi.nlm.nih.gov/")) return new Response("Too Many Requests", { status: 429 });
+      if (u.startsWith("https://www.ebi.ac.uk/europepmc/webservices/rest/search")) {
+        return new Response(
+          JSON.stringify({
+            hitCount: 3421,
+            resultList: { result: [{ pmid: "39876543" }, { pmid: "39876544" }] },
+          }),
+          { status: 200 }
+        );
+      }
+      throw new Error(`Unexpected fallback URL: ${u}`);
+    }
+  );
+  assert.equal(rFallback.status, 200);
+  const fbJson = await rFallback.json();
+  assert.equal(fbJson.source, "europe_pmc_fallback");
+  assert.equal(fbJson.total_count, 3421);
+  assert.deepEqual(fbJson.returned_pmids, ["39876543", "39876544"]);
+
+  console.log("ALL 9 x402-biotech-intel TESTS PASSED");
 }
 
 runTests().catch((err) => {
