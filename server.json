@@ -8,7 +8,7 @@
     "url": "https://github.com/importecuadorsa-maker/x402-biotech-intel",
     "source": "github"
   },
-  "version": "0.1.3",
+  "version": "0.1.4",
   "remotes": [
     {
       "type": "streamable-http",
