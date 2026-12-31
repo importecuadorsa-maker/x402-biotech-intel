@@ -20,7 +20,7 @@ export const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 export const BASE_NETWORK = "eip155:8453";
 export const DEFAULT_FACILITATOR = "https://facilitator.payai.network";
 export const FALLBACK_FACILITATOR = "https://facilitator.ultravioletadao.xyz";
-export const VERSION = "0.1.3";
+export const VERSION = "0.1.4";
 const SERVER_DESCRIPTION = "Public ClinicalTrials.gov, OpenFDA & PubMed biotech catalyst intelligence (Remote MCP + x402).";
 
 const FETCH_TIMEOUT_MS = 8_000;
@@ -209,9 +209,9 @@ export function validateIntegerLimit(rawVal, defaultVal, minVal, maxVal, label =
   return { ok: true, value: n };
 }
 
-async function fetchJsonSafe(url, fetchFn = fetch) {
+async function fetchJsonSafe(url, fetchFn = fetch, timeoutMs = FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetchFn(url, {
       signal: controller.signal,
@@ -231,6 +231,9 @@ async function fetchJsonSafe(url, fetchFn = fetch) {
       json = null;
     }
     return { ok: resp.ok, status: resp.status, json, error: resp.ok ? null : `UPSTREAM_HTTP_${resp.status}` };
+  } catch (err) {
+    const msg = String(err || "");
+    return { ok: false, status: 0, json: null, error: msg.includes("Abort") ? "UPSTREAM_TIMEOUT" : `UPSTREAM_NET_ERROR:${msg.slice(0, 80)}` };
   } finally {
     clearTimeout(timer);
   }
@@ -338,7 +341,7 @@ async function runPubmedSearch(rawQuery, rawLimit, fetchFn) {
   const ncbiUrl =
     `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&sort=pub+date` +
     `&retmax=${lc.value}&term=${encodeURIComponent(qc.term)}`;
-  const res = await fetchJsonSafe(ncbiUrl, fetchFn);
+  const res = await fetchJsonSafe(ncbiUrl, fetchFn, 2_100);
   if (res.ok && res.json?.esearchresult) {
     const esr = res.json.esearchresult;
     const pmids = Array.isArray(esr.idlist) ? esr.idlist : [];
@@ -353,27 +356,64 @@ async function runPubmedSearch(rawQuery, rawLimit, fetchFn) {
     };
   }
 
-  // Automatic fallback to keyless EMBL-EBI Europe PMC REST API when shared Workers IP hits NCBI 429
+  // Hedged parallel fallbacks (Europe PMC lite + OpenAlex biomedical) to stay strictly under 5s probes
   const epmcUrl =
     `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(qc.term)}` +
     `&format=json&resultType=lite&pageSize=${lc.value}`;
-  const epmcRes = await fetchJsonSafe(epmcUrl, fetchFn);
-  if (!epmcRes.ok || !epmcRes.json) {
-    throw new Error(res.error || epmcRes.error || "UPSTREAM_PUBMED_ERROR");
-  }
-  const rows = Array.isArray(epmcRes.json?.resultList?.result) ? epmcRes.json.resultList.result : [];
-  const pmids = rows.map((r) => String(r?.pmid || r?.id || "")).filter(Boolean).slice(0, lc.value);
-  return {
-    query: qc.term,
-    source: "europe_pmc_fallback",
-    total_count: Number.parseInt(String(epmcRes.json?.hitCount || pmids.length), 10) || 0,
-    returned_pmids: pmids,
-    pubmed_urls: pmids.map((id) =>
-      /^\d+$/.test(id) ? `https://pubmed.ncbi.nlm.nih.gov/${id}/` : `https://europepmc.org/search?query=${encodeURIComponent(id)}`
-    ),
-    timestamp_utc: new Date().toISOString(),
-    disclaimer: DISCLAIMER,
+  const oaUrl =
+    `https://api.openalex.org/works?filter=title_and_abstract.search:${encodeURIComponent(qc.term)}` +
+    `&sort=publication_date:desc&per-page=${lc.value}&mailto=xiaolin-newlife%40agentmail.to`;
+
+  const tryEuropePmc = async () => {
+    const epmcRes = await fetchJsonSafe(epmcUrl, fetchFn, 2_400);
+    if (!epmcRes.ok || !epmcRes.json) throw new Error(epmcRes.error || "EPMC_FAIL");
+    const rows = Array.isArray(epmcRes.json?.resultList?.result) ? epmcRes.json.resultList.result : [];
+    const pmids = rows.map((r) => String(r?.pmid || r?.id || "")).filter(Boolean).slice(0, lc.value);
+    return {
+      query: qc.term,
+      source: "europe_pmc_fallback",
+      total_count: Number.parseInt(String(epmcRes.json?.hitCount || pmids.length), 10) || 0,
+      returned_pmids: pmids,
+      pubmed_urls: pmids.map((id) =>
+        /^\d+$/.test(id) ? `https://pubmed.ncbi.nlm.nih.gov/${id}/` : `https://europepmc.org/search?query=${encodeURIComponent(id)}`
+      ),
+      timestamp_utc: new Date().toISOString(),
+      disclaimer: DISCLAIMER,
+    };
   };
+
+  const tryOpenAlex = async () => {
+    const oaRes = await fetchJsonSafe(oaUrl, fetchFn, 2_400);
+    if (!oaRes.ok || !oaRes.json || !Array.isArray(oaRes.json?.results)) throw new Error(oaRes.error || "OPENALEX_FAIL");
+    const rows = oaRes.json.results.slice(0, lc.value);
+    const ids = rows
+      .map((w) => {
+        const pmidUrl = w?.ids?.pmid;
+        if (pmidUrl) {
+          const m = String(pmidUrl).match(/(\d+)\/?$/);
+          if (m) return m[1];
+        }
+        return String(w?.id || "").replace(/^https?:\/\/openalex\.org\//i, "");
+      })
+      .filter(Boolean);
+    return {
+      query: qc.term,
+      source: "openalex_fallback",
+      total_count: Number(oaRes.json?.meta?.count || ids.length) || 0,
+      returned_pmids: ids,
+      pubmed_urls: ids.map((id) =>
+        /^\d+$/.test(id) ? `https://pubmed.ncbi.nlm.nih.gov/${id}/` : `https://openalex.org/${encodeURIComponent(id)}`
+      ),
+      timestamp_utc: new Date().toISOString(),
+      disclaimer: DISCLAIMER,
+    };
+  };
+
+  try {
+    return await Promise.any([tryEuropePmc(), tryOpenAlex()]);
+  } catch {
+    throw new Error(res.error || "UPSTREAM_PUBMED_ERROR");
+  }
 }
 
 async function runTrialStatus(rawQuery, rawLimit, fetchFn) {
@@ -932,9 +972,23 @@ export async function handleRequest(request, env = {}, fetchFn = fetch) {
   }
 
   if (url.pathname === "/v1/biotech/pubmed-search" && request.method === "GET") {
+    const edgeCache = typeof caches !== "undefined" && caches?.default && fetchFn === fetch ? caches.default : null;
+    const cacheKey = edgeCache ? new Request(url.toString(), { method: "GET" }) : null;
+    if (edgeCache && cacheKey) {
+      const hit = await edgeCache.match(cacheKey);
+      if (hit) return hit;
+    }
     try {
       const out = await runPubmedSearch(url.searchParams.get("query"), url.searchParams.get("limit"), fetchFn);
-      return jsonResponse(out);
+      const resp = jsonResponse(out, 200, { "Cache-Control": "public, max-age=300" });
+      if (edgeCache && cacheKey) {
+        try {
+          await edgeCache.put(cacheKey, resp.clone());
+        } catch {
+          // Non-fatal if cache storage is unavailable
+        }
+      }
+      return resp;
     } catch (err) {
       const msgText = String(err);
       const status = msgText.includes("INVALID_ARG") ? 400 : 502;
