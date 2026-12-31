@@ -252,6 +252,9 @@ async function runTests() {
           { status: 200 }
         );
       }
+      if (u.startsWith("https://api.openalex.org/works")) {
+        return new Response("Unavailable", { status: 503 });
+      }
       throw new Error(`Unexpected fallback URL: ${u}`);
     }
   );
@@ -261,7 +264,36 @@ async function runTests() {
   assert.equal(fbJson.total_count, 3421);
   assert.deepEqual(fbJson.returned_pmids, ["39876543", "39876544"]);
 
-  console.log("ALL 9 x402-biotech-intel TESTS PASSED");
+  // 9. Hedged OpenAlex fallback when both NCBI PubMed and Europe PMC fail
+  const rOaFallback = await handleRequest(
+    new Request("https://bio.example/v1/biotech/pubmed-search?query=semaglutide&limit=2"),
+    {},
+    async (url) => {
+      const u = String(url);
+      if (u.startsWith("https://eutils.ncbi.nlm.nih.gov/")) return new Response("Too Many Requests", { status: 429 });
+      if (u.startsWith("https://www.ebi.ac.uk/europepmc/")) return new Response("Gateway Timeout", { status: 504 });
+      if (u.startsWith("https://api.openalex.org/works")) {
+        return new Response(
+          JSON.stringify({
+            meta: { count: 4100 },
+            results: [
+              { id: "https://openalex.org/W1001", ids: { pmid: "https://pubmed.ncbi.nlm.nih.gov/39990001" } },
+              { id: "https://openalex.org/W1002", ids: {} },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      throw new Error(`Unexpected fallback URL: ${u}`);
+    }
+  );
+  assert.equal(rOaFallback.status, 200);
+  const oaJson = await rOaFallback.json();
+  assert.equal(oaJson.source, "openalex_fallback");
+  assert.equal(oaJson.total_count, 4100);
+  assert.deepEqual(oaJson.returned_pmids, ["39990001", "W1002"]);
+
+  console.log("ALL 10 x402-biotech-intel TESTS PASSED");
 }
 
 runTests().catch((err) => {
